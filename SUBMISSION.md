@@ -111,8 +111,8 @@ turned missing reserves into fake zeros.
 - [x] **Demo video ≤ 3 min** — BUILT locally 2026-12-06 05:24 UTC:
       `demo.mp4`, 150.000 s, 1280×720, h264, 25 fps, from the 5 real
       screenshots via `scripts/make-video.sh` (captions checked
-      against the frames). Still needs YouTube upload (Unlisted) by
-      the main agent — video file is local only.
+      against the frames). Uploaded to YouTube (Unlisted):
+      https://youtu.be/SsmIuyharU4, verified playable.
 - [x] **2–4 screenshots / GIFs in the README** — captured
       2026-12-06 05:21 UTC, 5 shots, 1280×900, all verified against
       the live page (10 live sector rows, auto note consistent).

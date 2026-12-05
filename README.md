@@ -34,10 +34,9 @@ ZEC / SOL $26.84M 24h volume, 40 new pools, top launchpad pump-fun):
 - `screenshots/04-launches.png` — new-launch flow
 - `screenshots/05-sources.png` — sources + disclaimer
 
-Demo video: `demo.mp4` (150 s, 1280×720, h264, built from the 5
-screenshots above with `scripts/make-video.sh`; captions name the
-numbers visible in the frames). YouTube link goes here after upload
-(Unlisted, ≤ 3 min).
+Demo video: https://youtu.be/SsmIuyharU4 (Unlisted, 150 s, 1280×720,
+h264, built from the 5 screenshots above with `scripts/make-video.sh`;
+captions name the numbers visible in the frames).
 
 ## Deployment
 
