@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solana Narrative Rotation Board</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<main>
+  <h1>Solana Narrative Rotation Board</h1>
+  <p class="sub">Which Solana narratives are gaining — and losing — market share, from live CoinGecko data. Data: CoinGecko · GeckoTerminal.</p>
+
+  <section>
+    <h2>Auto note</h2>
+    <pre id="note" class="note">Loading…</pre>
+    <p id="generatedAt" class="muted"></p>
+  </section>
+
+  <section>
+    <h2>Narrative sectors — market cap &amp; 24h change</h2>
+    <p class="muted">Shares are of the tracked total. Categories overlap (AI Agents is a subset of AI, Solana Meme a subset of Meme), so shares are indicative and do not sum to 100%.</p>
+    <table>
+      <thead><tr><th>Narrative</th><th>Market cap</th><th>Share</th><th>24h change</th><th>Since last snapshot</th></tr></thead>
+      <tbody id="sectors"><tr><td colspan="5">Loading…</td></tr></tbody>
+    </table>
+    <p id="snapshotNote" class="muted"></p>
+  </section>
+
+  <section>
+    <h2>Trending Solana pools (24h volume)</h2>
+    <table>
+      <thead><tr><th>Pool</th><th>DEX</th><th>24h volume</th><th>24h price</th><th>Liquidity</th><th>Created</th></tr></thead>
+      <tbody id="trending"><tr><td colspan="6">Loading…</td></tr></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>New launches — latest Solana pools (flow snapshot)</h2>
+    <p class="muted">What launched in the last hours, by launchpad. This is a flow snapshot, <strong>not</strong> a 7/30-day survival rate — survival needs cohorts tracked over days, and the snapshot store is accumulating them.</p>
+    <div id="launches" class="cards">Loading…</div>
+    <table>
+      <thead><tr><th>Pool</th><th>Launchpad</th><th>24h volume</th><th>Trades 24h</th><th>Liquidity</th><th>Created</th></tr></thead>
+      <tbody id="newPools"><tr><td colspan="6">Loading…</td></tr></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Sources</h2>
+    <ul id="sources"></ul>
+    <p class="muted">Market data powered by CoinGecko. Solana pool data powered by GeckoTerminal (CoinGecko's onchain/DEX data service). Not financial advice — unknown means the feed did not report it.</p>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
