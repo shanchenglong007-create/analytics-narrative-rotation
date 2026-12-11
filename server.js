@@ -40,10 +40,10 @@ const PORT = Number(process.env.PORT || 3000);
 const CG_KEY = (process.env.COINGECKO_API_KEY || '').trim();
 const CG_BASE = (process.env.COINGECKO_API_BASE || 'https://api.coingecko.com/api/v3').replace(/\/$/, '');
 const CG_IS_PRO = CG_BASE.includes('pro-api');
-const CACHE_TTL_MS = Number(process.env.CACHE_TTL_MS || 300_000);
+const CACHE_TTL_MS = Number(process.env.CACHE_TTL_MS || 600_000);
 const cache = new Map();
 
-async function fetchJson(url, { timeoutMs = 15_000, headers = {} } = {}) {
+async function fetchJsonOnce(url, { timeoutMs = 15_000, headers = {} } = {}) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -51,12 +51,77 @@ async function fetchJson(url, { timeoutMs = 15_000, headers = {} } = {}) {
     const text = await res.text();
     let json = null;
     try { json = JSON.parse(text); } catch { /* keep null */ }
-    return { ok: res.ok, status: res.status, json, text: text.slice(0, 300) };
+    return { ok: res.ok, status: res.status, json, text: text.slice(0, 300), retryAfter: res.headers.get('retry-after') };
   } catch (err) {
     return { ok: false, status: 0, json: null, error: String(err?.message || err) };
   } finally {
     clearTimeout(t);
   }
+}
+
+
+// --- upstream rate-limit protection ---
+// Per-URL cache (fresh for CACHE_TTL_MS), stale-on-error fallback,
+// 60s failure cooldown, in-flight dedup, and a serial queue with
+// spacing + backoff so one page open can never burst the free
+// CoinGecko/GeckoTerminal quotas (the 429s seen 2026-12-11).
+const FAILURE_COOLDOWN_MS = 60_000;
+const UPSTREAM_MIN_INTERVAL_MS = Number(process.env.UPSTREAM_MIN_INTERVAL_MS || 800);
+const upstreamCache = new Map(); // url -> {at, data} | {failedAt, failure}
+const upstreamInflight = new Map();
+let upstreamChain = Promise.resolve();
+let lastUpstreamAt = 0;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function fetchJson(url, opts = {}) {
+  const entry = upstreamCache.get(url);
+  if (entry?.data && Date.now() - entry.at < CACHE_TTL_MS) return { ...entry.data, cached: true };
+  if (entry?.failedAt && Date.now() - entry.failedAt < FAILURE_COOLDOWN_MS) {
+    return entry.data ? { ...entry.data, stale: true } : entry.failure;
+  }
+  if (upstreamInflight.has(url)) return upstreamInflight.get(url);
+  const promise = (async () => {
+    const task = upstreamChain.then(async () => {
+      let result = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const wait = lastUpstreamAt + UPSTREAM_MIN_INTERVAL_MS - Date.now();
+        if (wait > 0) await sleep(wait);
+        lastUpstreamAt = Date.now();
+        result = await fetchJsonOnce(url, opts);
+        const retryable = result.status === 429 || result.status >= 500 || result.status === 0;
+        if (result.ok || !retryable || attempt === 2) return result;
+        const retryAfterMs = Number(result.retryAfter) > 0 ? Math.min(Number(result.retryAfter) * 1000, 15_000) : 0;
+        await sleep(Math.max(retryAfterMs, attempt === 0 ? 2_000 : 5_000));
+      }
+      return result;
+    });
+    upstreamChain = task.catch(() => {});
+    const result = await task;
+    if (result.ok) {
+      upstreamCache.set(url, { at: Date.now(), data: result });
+      return result;
+    }
+    if (entry?.data) {
+      upstreamCache.set(url, { ...entry, failedAt: Date.now() });
+      return { ...entry.data, stale: true };
+    }
+    upstreamCache.set(url, { failedAt: Date.now(), failure: result });
+    return result;
+  })().finally(() => upstreamInflight.delete(url));
+  upstreamInflight.set(url, promise);
+  return promise;
+}
+
+// Pre-warm the default view so judges get data immediately, keep it
+// refreshed every CACHE_TTL_MS, and retry sooner (90s, capped) while
+// the main data is still incomplete after an upstream 429.
+function scheduleWarm(build, isComplete, attempt = 0) {
+  (async () => {
+    let complete = false;
+    try { complete = isComplete(await build()); } catch { /* retry below */ }
+    const delay = complete || attempt >= 20 ? CACHE_TTL_MS : 90_000;
+    setTimeout(() => scheduleWarm(build, isComplete, complete ? 0 : attempt + 1), delay).unref();
+  })();
 }
 
 async function readLastSnapshot() {
@@ -77,9 +142,17 @@ async function appendSnapshot(sectors) {
   } catch { /* snapshot is best-effort; a failed write must not break the board */ }
 }
 
+const buildInflight = new Map();
 async function buildRotation() {
   const cached = cache.get('rotation');
-  if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.data;
+  if (cached && Date.now() - cached.at < cached.ttl) return cached.data;
+  if (buildInflight.has('rotation')) return buildInflight.get('rotation');
+  const promise = buildRotationFresh().finally(() => buildInflight.delete('rotation'));
+  buildInflight.set('rotation', promise);
+  return promise;
+}
+
+async function buildRotationFresh() {
 
   const sources = [];
   const cgHeaders = CG_KEY ? (CG_IS_PRO ? { 'x-cg-pro-api-key': CG_KEY } : { 'x-cg-demo-api-key': CG_KEY }) : {};
@@ -90,7 +163,7 @@ async function buildRotation() {
   let sectors = null;
   if (cats.ok && Array.isArray(cats.json)) {
     sectors = pickSectors(cats.json);
-    sources.push({ name: 'CoinGecko API v3 /coins/categories' + (CG_KEY ? ' (key)' : ' (no key)'), ok: true });
+    sources.push({ name: 'CoinGecko API v3 /coins/categories' + (CG_KEY ? ' (key)' : ' (no key)'), ok: true, ...(cats.stale ? { stale: true } : {}) });
   } else {
     sources.push({ name: 'CoinGecko API v3 /coins/categories', ok: false, status: cats.status, detail: cats.json?.status?.error_message || cats.error || cats.text || 'no data' });
   }
@@ -105,7 +178,7 @@ async function buildRotation() {
   if (trend.ok && Array.isArray(trend.json?.data)) {
     trending = trend.json.data.map(normalisePool)
       .sort((a, b) => (b.volume24hUsd || 0) - (a.volume24hUsd || 0)).slice(0, 10);
-    sources.push({ name: 'GeckoTerminal trending_pools (Solana, no key)', ok: true });
+    sources.push({ name: 'GeckoTerminal trending_pools (Solana, no key)', ok: true, ...(trend.stale ? { stale: true } : {}) });
   } else {
     sources.push({ name: 'GeckoTerminal trending_pools', ok: false, status: trend.status, detail: trend.json?.errors?.[0]?.detail || trend.error || trend.text || 'no data' });
   }
@@ -113,7 +186,7 @@ async function buildRotation() {
   const newPools = [...(new1.json?.data || []), ...(new2.json?.data || [])];
   if ((new1.ok || new2.ok) && newPools.length) {
     launches = launchStats(newPools);
-    sources.push({ name: 'GeckoTerminal new_pools pp.1–2 (Solana, no key)', ok: true });
+    sources.push({ name: 'GeckoTerminal new_pools pp.1–2 (Solana, no key)', ok: true, ...((new1.stale || new2.stale) ? { stale: true } : {}) });
   } else {
     sources.push({ name: 'GeckoTerminal new_pools', ok: false, status: new1.status, detail: new1.json?.errors?.[0]?.detail || new1.error || new1.text || 'no data' });
   }
@@ -146,8 +219,9 @@ async function buildRotation() {
     disclaimer: 'Not financial advice. Categories overlap (e.g. AI Agents is a subset of AI), so sector shares are indicative and do not sum to 100%. New-pool figures are a flow snapshot of the latest launches, not a 7/30-day survival rate.',
   };
 
-  if (sectors) await appendSnapshot(sectors);
-  cache.set('rotation', { at: Date.now(), data });
+  if (sectors && !cats.stale) await appendSnapshot(sectors);
+  const complete = Boolean(sectors?.rows.length && trending && launches);
+  cache.set('rotation', { at: Date.now(), data, ttl: complete ? CACHE_TTL_MS : FAILURE_COOLDOWN_MS });
   return data;
 }
 
@@ -158,7 +232,7 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/api/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, coingeckoKeyConfigured: Boolean(CG_KEY) }));
+      res.end(JSON.stringify({ ok: true, coingeckoKeyConfigured: Boolean(CG_KEY), upstreamCached: upstreamCache.size }));
       return;
     }
     if (url.pathname === '/api/rotation') {
@@ -185,6 +259,8 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({ error: String(err?.message || err) }));
   }
 });
+
+scheduleWarm(buildRotation, (d) => d.sectors.rows.length > 0);
 
 server.listen(PORT, () => {
   console.log(`Narrative Rotation Board running at http://localhost:${PORT}`);
